@@ -965,6 +965,9 @@ export default function ImageStudio({
         if (currentQualityField && selectedQuality) {
           genParams[currentQualityField] = selectedQuality;
         }
+        if (selectedModelId === "imagen-3.0-generate-002") {
+          genParams.output_mime_type = "image/jpeg";
+        }
         res = await generateImage(apiKey, genParams);
       }
 
@@ -989,8 +992,9 @@ export default function ImageStudio({
       }
     } catch (e) {
       console.error("[ImageStudio] Generation failed:", e);
-      setGenerateError(e.message.slice(0, 80));
-      setTimeout(() => setGenerateError(null), 4000);
+      const msg = e?.message || String(e);
+      setGenerateError(msg.slice(0, 280));
+      setTimeout(() => setGenerateError(null), 8000);
     } finally {
       setGenerating(false);
     }

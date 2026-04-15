@@ -1,6 +1,31 @@
 // Auto-generated from models_dump.json
 export const t2iModels = [
   {
+    "id": "imagen-3.0-generate-002",
+    "name": "Imagen 3 · Google (Gemini API)",
+    "endpoint": "imagen-3-google",
+    "provider": "google-imagen",
+    "inputs": {
+      "prompt": {
+        "examples": [
+          "A photorealistic wide shot of a mountain lake at golden hour, 16:9 cinematic composition."
+        ],
+        "description": "Text prompt for the image. English works best for Imagen.",
+        "type": "string",
+        "title": "Prompt",
+        "name": "prompt"
+      },
+      "aspect_ratio": {
+        "enum": ["16:9"],
+        "title": "Aspect Ratio",
+        "name": "aspect_ratio",
+        "type": "string",
+        "description": "Fixed to 16:9 for this integration.",
+        "default": "16:9"
+      }
+    }
+  },
+  {
     "id": "nano-banana",
     "name": "Nano Banana",
     "endpoint": "nano-banana",

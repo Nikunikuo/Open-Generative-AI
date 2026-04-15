@@ -46,8 +46,41 @@ async function submitAndPoll(endpoint, payload, key, onRequestId, maxAttempts = 
     return { ...result, url: outputUrl };
 }
 
+/**
+ * Imagen 3 via Next.js API route (GEMINI_API_KEY server-only). Returns { url: data URL }.
+ */
+export async function generateImageViaImagen3(params) {
+    const outputMime =
+        params.output_mime_type === "image/jpeg" || params.output_mime_type === "image/png"
+            ? params.output_mime_type
+            : "image/jpeg";
+    const res = await fetch("/api/imagen/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            prompt: params.prompt,
+            aspect_ratio: "16:9",
+            output_mime_type: outputMime,
+        }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+        const err = new Error(data.userMessage || data.error || `HTTP ${res.status}`);
+        err.httpStatus = res.status;
+        err.code = data.code;
+        throw err;
+    }
+    if (!data.url) {
+        throw new Error("No image URL returned by Imagen API");
+    }
+    return { url: data.url, id: data.id };
+}
+
 export async function generateImage(apiKey, params) {
     const modelInfo = getModelById(params.model);
+    if (modelInfo?.provider === "google-imagen" || params.model === "imagen-3.0-generate-002") {
+        return generateImageViaImagen3(params);
+    }
     const endpoint = modelInfo?.endpoint || params.model;
     const payload = { prompt: params.prompt };
     if (params.aspect_ratio) payload.aspect_ratio = params.aspect_ratio;
