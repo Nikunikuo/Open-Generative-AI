@@ -1,1141 +1,538 @@
-import { muapi } from '../lib/muapi.js';
-import {
-    t2iModels, getAspectRatiosForModel, getResolutionsForModel, getQualityFieldForModel,
-    i2iModels, getAspectRatiosForI2IModel, getResolutionsForI2IModel, getQualityFieldForI2IModel,
-    getMaxImagesForI2IModel
-} from '../lib/models.js';
-import { ENHANCE_TAGS, QUICK_PROMPTS } from '../lib/promptUtils.js';
-import { AuthModal } from './AuthModal.js';
-import { createUploadPicker } from './UploadPicker.js';
-import { savePendingJob, removePendingJob, getPendingJobs } from '../lib/pendingJobs.js';
+import { generateImage } from '../lib/muapi.js';
+import { CameraControls } from './CameraControls.js';
+import { buildNanoBananaPrompt } from '../lib/promptUtils.js';
 
-function createInlineInstructions(type) {
-    const el = document.createElement('div');
-    el.className = 'w-full text-center text-white/30 text-sm flex flex-col items-center gap-2 py-2';
-    const icon = type === 'image' ? '🖼️' : '🎬';
-    el.innerHTML = `
-        <p>${icon} Enter a prompt above and click <span class="text-primary font-semibold">Generate</span> to create your ${type}.</p>
-        <p class="text-xs text-white/20">Tip: Be descriptive — include style, lighting, mood, and subject for best results.</p>
-    `;
-    return el;
+const ASPECTS = [
+  { value: '1:1',  label: '1:1',  icon: '▪' },
+  { value: '3:4',  label: '3:4',  icon: '▬' },
+  { value: '4:3',  label: '4:3',  icon: '▬' },
+  { value: '9:16', label: '9:16', icon: '▪' },
+  { value: '16:9', label: '16:9', icon: '▬' },
+];
+
+// ── Inject scoped styles once ───────────────────────────────────────────────
+(function injectStyles() {
+  if (document.getElementById('studio-styles')) return;
+  const s = document.createElement('style');
+  s.id = 'studio-styles';
+  s.textContent = `
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap');
+
+    .studio-root {
+      font-family: 'Inter', sans-serif;
+      min-height: 100vh;
+      background: #050505;
+      color: #fff;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 2rem 1rem 4rem;
+      overflow-y: auto;
+    }
+
+    /* ── Hero ── */
+    .studio-hero {
+      text-align: center;
+      margin-bottom: 2.5rem;
+      animation: fadeUp 0.6s ease both;
+    }
+    .studio-hero .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 12px;
+      border-radius: 99px;
+      border: 1px solid rgba(217,255,0,0.3);
+      background: rgba(217,255,0,0.07);
+      color: #d9ff00;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: .08em;
+      text-transform: uppercase;
+      margin-bottom: 1.2rem;
+    }
+    .studio-hero h1 {
+      font-size: clamp(1.8rem, 5vw, 3rem);
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      line-height: 1.1;
+      margin: 0 0 .75rem;
+      background: linear-gradient(135deg, #fff 0%, rgba(255,255,255,.55) 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+    }
+    .studio-hero p {
+      font-size: .95rem;
+      color: rgba(255,255,255,.4);
+      margin: 0;
+    }
+
+    /* ── Card ── */
+    .studio-card {
+      width: 100%;
+      max-width: 720px;
+      background: rgba(255,255,255,.04);
+      border: 1px solid rgba(255,255,255,.08);
+      border-radius: 24px;
+      padding: 1.5rem;
+      backdrop-filter: blur(20px);
+      box-shadow: 0 0 0 1px rgba(255,255,255,.03), 0 40px 80px -20px rgba(0,0,0,.7);
+      animation: fadeUp 0.6s .1s ease both;
+    }
+
+    /* ── Textarea ── */
+    .studio-textarea {
+      width: 100%;
+      min-height: 110px;
+      background: rgba(255,255,255,.03);
+      border: 1px solid rgba(255,255,255,.07);
+      border-radius: 14px;
+      padding: 1rem;
+      color: #fff;
+      font-family: inherit;
+      font-size: .9rem;
+      line-height: 1.6;
+      resize: none;
+      outline: none;
+      box-sizing: border-box;
+      transition: border-color .2s, background .2s, box-shadow .2s;
+    }
+    .studio-textarea::placeholder { color: rgba(255,255,255,.2); }
+    .studio-textarea:focus {
+      border-color: rgba(217,255,0,.4);
+      background: rgba(255,255,255,.05);
+      box-shadow: 0 0 0 3px rgba(217,255,0,.07);
+    }
+
+    /* ── Controls row ── */
+    .studio-controls {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: .75rem;
+      margin-top: 1rem;
+    }
+
+    /* ── Aspect pills ── */
+    .aspect-group {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .aspect-pill {
+      padding: 5px 13px;
+      border-radius: 99px;
+      border: 1px solid rgba(255,255,255,.1);
+      background: transparent;
+      color: rgba(255,255,255,.5);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all .15s;
+    }
+    .aspect-pill:hover {
+      border-color: rgba(255,255,255,.25);
+      color: #fff;
+    }
+    .aspect-pill.active {
+      background: rgba(217,255,0,.12);
+      border-color: rgba(217,255,0,.5);
+      color: #d9ff00;
+    }
+
+    /* ── Generate button ── */
+    .studio-btn {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 24px;
+      border-radius: 99px;
+      border: none;
+      background: #d9ff00;
+      color: #000;
+      font-family: inherit;
+      font-size: .875rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all .2s;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .studio-btn:hover:not(:disabled) {
+      background: #c8f000;
+      box-shadow: 0 0 24px rgba(217,255,0,.5);
+      transform: translateY(-1px);
+    }
+    .studio-btn:disabled {
+      opacity: .5;
+      cursor: not-allowed;
+      transform: none;
+      box-shadow: none;
+    }
+    .studio-btn .spinner {
+      width: 14px;
+      height: 14px;
+      border: 2px solid rgba(0,0,0,.3);
+      border-top-color: #000;
+      border-radius: 50%;
+      animation: spin .7s linear infinite;
+      display: none;
+    }
+    .studio-btn.loading .spinner { display: block; }
+    .studio-btn.loading .btn-icon { display: none; }
+
+    /* ── Advanced toggle ── */
+    .advanced-toggle {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 1rem;
+      padding: 0;
+      background: none;
+      border: none;
+      color: rgba(255,255,255,.3);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: .05em;
+      text-transform: uppercase;
+      cursor: pointer;
+      transition: color .2s;
+    }
+    .advanced-toggle:hover { color: rgba(255,255,255,.6); }
+    .advanced-toggle .chevron {
+      transition: transform .25s;
+      font-size: 10px;
+    }
+    .advanced-toggle.open .chevron { transform: rotate(180deg); }
+    .advanced-panel {
+      overflow: hidden;
+      max-height: 0;
+      transition: max-height .35s ease;
+    }
+    .advanced-panel.open { max-height: 600px; }
+
+    /* ── Error ── */
+    .studio-error {
+      font-size: .8rem;
+      color: #ff6b6b;
+      margin-top: .5rem;
+      min-height: 1.2em;
+    }
+
+    /* ── Gallery ── */
+    .gallery-section {
+      width: 100%;
+      max-width: 720px;
+      margin-top: 2.5rem;
+    }
+    .gallery-label {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: .1em;
+      text-transform: uppercase;
+      color: rgba(255,255,255,.25);
+      margin-bottom: 1rem;
+    }
+    .gallery-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+      gap: 12px;
+    }
+
+    /* ── Image card ── */
+    .img-card {
+      position: relative;
+      border-radius: 16px;
+      overflow: hidden;
+      border: 1px solid rgba(255,255,255,.06);
+      background: rgba(255,255,255,.03);
+      animation: fadeUp .5s ease both;
+      cursor: pointer;
+    }
+    .img-card img {
+      width: 100%;
+      display: block;
+      transition: transform .4s ease;
+    }
+    .img-card:hover img { transform: scale(1.03); }
+    .img-card-overlay {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(to top, rgba(0,0,0,.8) 0%, transparent 50%);
+      opacity: 0;
+      transition: opacity .25s;
+      display: flex;
+      align-items: flex-end;
+      padding: .75rem;
+      gap: 6px;
+    }
+    .img-card:hover .img-card-overlay { opacity: 1; }
+    .img-action-btn {
+      padding: 6px 10px;
+      border-radius: 8px;
+      border: 1px solid rgba(255,255,255,.15);
+      background: rgba(0,0,0,.6);
+      backdrop-filter: blur(10px);
+      color: #fff;
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all .15s;
+    }
+    .img-action-btn:hover {
+      background: #d9ff00;
+      color: #000;
+      border-color: #d9ff00;
+    }
+
+    /* ── Shimmer skeleton ── */
+    .shimmer-card {
+      border-radius: 16px;
+      aspect-ratio: 16/9;
+      background: linear-gradient(90deg,
+        rgba(255,255,255,.03) 25%,
+        rgba(255,255,255,.07) 50%,
+        rgba(255,255,255,.03) 75%
+      );
+      background-size: 200% 100%;
+      animation: shimmer 1.4s ease infinite;
+    }
+
+    /* ── Keyframes ── */
+    @keyframes fadeUp {
+      from { opacity: 0; transform: translateY(16px); }
+      to   { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+    @keyframes shimmer {
+      from { background-position: 200% 0; }
+      to   { background-position: -200% 0; }
+    }
+  `;
+  document.head.appendChild(s);
+})();
+
+// ── Component ───────────────────────────────────────────────────────────────
+export function ImageStudio() {
+  let selectedAspect = '16:9';
+  let isLoading = false;
+  let cameraState = {
+    camera: 'Modular 8K Digital',
+    lens: 'Creative Tilt Lens',
+    focal: 35,
+    aperture: 'f/1.4',
+  };
+
+  // Root
+  const root = document.createElement('div');
+  root.className = 'studio-root';
+
+  // ── Hero ──────────────────────────────────────────────────────────────────
+  const hero = document.createElement('div');
+  hero.className = 'studio-hero';
+  hero.innerHTML = `
+    <div class="badge">🍌 Nano Banana Studio</div>
+    <h1>思いついたことを、<br>言葉にするだけ</h1>
+    <p>詳しく書くほど、意図に近い画像が生まれる</p>
+  `;
+  root.appendChild(hero);
+
+  // ── Card ─────────────────────────────────────────────────────────────────
+  const card = document.createElement('div');
+  card.className = 'studio-card';
+
+  // Textarea
+  const ta = document.createElement('textarea');
+  ta.className = 'studio-textarea';
+  ta.placeholder = 'テニスをしている女の子、アニメ調、夏の屋外コート…';
+  ta.rows = 4;
+  card.appendChild(ta);
+
+  // Controls row
+  const controls = document.createElement('div');
+  controls.className = 'studio-controls';
+
+  // Aspect pills
+  const aspectGroup = document.createElement('div');
+  aspectGroup.className = 'aspect-group';
+  ASPECTS.forEach(({ value, label }) => {
+    const pill = document.createElement('button');
+    pill.className = 'aspect-pill' + (value === selectedAspect ? ' active' : '');
+    pill.textContent = label;
+    pill.onclick = () => {
+      selectedAspect = value;
+      aspectGroup.querySelectorAll('.aspect-pill').forEach(p => p.classList.remove('active'));
+      pill.classList.add('active');
+    };
+    aspectGroup.appendChild(pill);
+  });
+
+  // Generate button
+  const btn = document.createElement('button');
+  btn.className = 'studio-btn';
+  btn.type = 'button';
+  btn.innerHTML = `
+    <div class="spinner"></div>
+    <svg class="btn-icon" width="15" height="15" viewBox="0 0 24 24" fill="none"
+      stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+      <polygon points="5 3 19 12 5 21 5 3"/>
+    </svg>
+    生成する
+  `;
+
+  controls.appendChild(aspectGroup);
+  controls.appendChild(btn);
+  card.appendChild(controls);
+
+  // Error
+  const errEl = document.createElement('div');
+  errEl.className = 'studio-error';
+  card.appendChild(errEl);
+
+  // ── Advanced (CameraControls) ─────────────────────────────────────────────
+  const advBtn = document.createElement('button');
+  advBtn.className = 'advanced-toggle';
+  advBtn.innerHTML = `<span>詳細設定</span><span class="chevron">▼</span>`;
+
+  const advPanel = document.createElement('div');
+  advPanel.className = 'advanced-panel';
+
+  // Inject CameraControls into the panel
+  const cameraEl = CameraControls((newState) => {
+    cameraState = { ...newState };
+  });
+  advPanel.appendChild(cameraEl);
+
+  advBtn.onclick = () => {
+    const isOpen = advPanel.classList.toggle('open');
+    advBtn.classList.toggle('open', isOpen);
+  };
+
+  card.appendChild(advBtn);
+  card.appendChild(advPanel);
+  root.appendChild(card);
+
+  // ── Gallery ───────────────────────────────────────────────────────────────
+  const gallerySection = document.createElement('div');
+  gallerySection.className = 'gallery-section';
+
+  const galleryLabel = document.createElement('div');
+  galleryLabel.className = 'gallery-label';
+  galleryLabel.textContent = 'Recent';
+
+  const grid = document.createElement('div');
+  grid.className = 'gallery-grid';
+
+  gallerySection.appendChild(galleryLabel);
+  gallerySection.appendChild(grid);
+  root.appendChild(gallerySection);
+
+  // ── Generate handler ──────────────────────────────────────────────────────
+  btn.onclick = async () => {
+    if (isLoading) return;
+    const basePrompt = ta.value.trim();
+    if (!basePrompt) {
+      errEl.textContent = 'プロンプトを入力してください。';
+      ta.focus();
+      return;
+    }
+    errEl.textContent = '';
+    isLoading = true;
+    btn.disabled = true;
+    btn.classList.add('loading');
+
+    // Shimmer placeholder
+    const shimmer = document.createElement('div');
+    shimmer.className = 'shimmer-card';
+    // aspect-ratio from selection
+    const [w, h] = selectedAspect.split(':').map(Number);
+    shimmer.style.aspectRatio = `${w}/${h}`;
+    grid.prepend(shimmer);
+
+    try {
+      const focalNum = typeof cameraState.focal === 'string'
+        ? parseInt(cameraState.focal, 10)
+        : cameraState.focal;
+
+      const fullPrompt = buildNanoBananaPrompt(
+        basePrompt,
+        cameraState.camera,
+        cameraState.lens,
+        focalNum,
+        cameraState.aperture,
+      );
+
+      const res = await generateImage({
+        prompt: fullPrompt,
+        aspect_ratio: selectedAspect,
+        output_mime_type: 'image/jpeg',
+      });
+
+      shimmer.remove();
+      grid.prepend(createImageCard(res.url, basePrompt));
+
+      // Ensure gallery label is visible
+      galleryLabel.style.display = 'block';
+    } catch (e) {
+      shimmer.remove();
+      errEl.textContent = e?.message || String(e);
+    } finally {
+      isLoading = false;
+      btn.disabled = false;
+      btn.classList.remove('loading');
+    }
+  };
+
+  return root;
 }
 
-export function ImageStudio() {
-    const container = document.createElement('div');
-    container.className = 'w-full h-full flex flex-col items-center justify-center bg-app-bg relative p-4 md:p-6 overflow-y-auto custom-scrollbar overflow-x-hidden';
-
-    // --- State ---
-    const defaultModel = t2iModels[0];
-    let selectedModel = defaultModel.id;
-    let selectedModelName = defaultModel.name;
-    let selectedAr = defaultModel.inputs?.aspect_ratio?.default || '1:1';
-    let dropdownOpen = null;
-    let uploadedImageUrls = []; // array of uploaded image URLs (multi-image support)
-    let imageMode = false; // false = t2i models, true = i2i models
-
-    // Advanced parameters state
-    let negativePrompt = '';
-    let guidanceScale = 7.5;
-    let steps = 25;
-    let seed = -1;
-    let showAdvanced = false;
-    let selectedStyle = 'None';
-    let batchCount = 1;
-
-    // New advanced controls
-    let customWidth = 0;  // 0 means use default (aspect ratio based)
-    let customHeight = 0;
-    let referenceStrength = 50;  // 0-100, for style reference models
-    let selectedLora = '';  // LoRA model ID from Civitai
-    let loraWeight = 1.0;
-
-    // Quick tools panel state
-    let showToolsPanel = false;
-
-    const getCurrentModels = () => imageMode ? i2iModels : t2iModels;
-    const getCurrentAspectRatios = (id) => imageMode ? getAspectRatiosForI2IModel(id) : getAspectRatiosForModel(id);
-    const getCurrentResolutions = (id) => imageMode ? getResolutionsForI2IModel(id) : getResolutionsForModel(id);
-    const getCurrentQualityField = (id) => imageMode ? getQualityFieldForI2IModel(id) : getQualityFieldForModel(id);
-
-    // ==========================================
-    // 1. HERO SECTION
-    // ==========================================
-    const hero = document.createElement('div');
-    hero.className = 'flex flex-col items-center mb-10 md:mb-20 animate-fade-in-up transition-all duration-700';
-    hero.innerHTML = `
-        <div class="mb-10 relative group">
-             <div class="absolute inset-0 bg-primary/20 blur-[100px] rounded-full opacity-40 group-hover:opacity-70 transition-opacity duration-1000"></div>
-             <div class="relative w-24 h-24 md:w-32 md:h-32 bg-teal-900/40 rounded-3xl flex items-center justify-center border border-white/5 overflow-hidden">
-                <svg width="80" height="80" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1" class="text-primary opacity-20 absolute -right-4 -bottom-4">
-                    <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
-                </svg>
-                <div class="w-16 h-16 bg-primary/10 rounded-2xl flex items-center justify-center border border-primary/20 shadow-glow relative z-10">
-                    <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" class="text-primary">
-                        <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
-                        <circle cx="8.5" cy="8.5" r="1.5"/>
-                        <polyline points="21 15 16 10 5 21"/>
-                    </svg>
-                </div>
-                <!-- Sparkles -->
-                <div class="absolute top-4 right-4 text-primary animate-pulse">✨</div>
-             </div>
-        </div>
-        <h1 class="text-2xl sm:text-4xl md:text-7xl font-black text-white tracking-widest uppercase mb-4 selection:bg-primary selection:text-black text-center px-4">Image Studio</h1>
-        <p class="text-secondary text-sm font-medium tracking-wide opacity-60">Transform images with AI — upscale, stylize, animate and more</p>
-    `;
-    container.appendChild(hero);
-
-    // ==========================================
-    // 2. PROMPT BAR (Tailwind Refactor)
-    // ==========================================
-    const promptWrapper = document.createElement('div');
-    promptWrapper.className = 'w-full max-w-4xl relative z-40 animate-fade-in-up';
-    promptWrapper.style.animationDelay = '0.2s';
-
-    const bar = document.createElement('div');
-    bar.className = 'w-full bg-[#111]/90 backdrop-blur-xl border border-white/10 rounded-[1.5rem] md:rounded-[2.5rem] p-3 md:p-5 flex flex-col gap-3 md:gap-5 shadow-3xl';
-
-    // Top Row: Input
-    const topRow = document.createElement('div');
-    topRow.className = 'flex items-start gap-5 px-2';
-
-    // --- Image Upload Picker (Image-to-Image) ---
-    const picker = createUploadPicker({
-        anchorContainer: container,
-        onSelect: ({ url, urls }) => {
-            uploadedImageUrls = urls || [url];
-            if (!imageMode) {
-                imageMode = true;
-                selectedModel = i2iModels[0].id;
-                selectedModelName = i2iModels[0].name;
-                selectedAr = getAspectRatiosForI2IModel(selectedModel)[0];
-                document.getElementById('model-btn-label').textContent = selectedModelName;
-                document.getElementById('ar-btn-label').textContent = selectedAr;
-                const validResolutions = getResolutionsForI2IModel(selectedModel);
-                qualityBtn.style.display = validResolutions.length > 0 ? 'flex' : 'none';
-                if (validResolutions.length > 0) document.getElementById('quality-btn-label').textContent = validResolutions[0];
-                picker.setMaxImages(getMaxImagesForI2IModel(selectedModel));
-            }
-            textarea.placeholder = uploadedImageUrls.length > 1
-                ? `${uploadedImageUrls.length} images selected — describe the transformation (optional)`
-                : 'Describe how to transform this image (optional)';
-        },
-        onClear: () => {
-            uploadedImageUrls = [];
-            imageMode = false;
-            selectedModel = t2iModels[0].id;
-            selectedModelName = t2iModels[0].name;
-            selectedAr = getAspectRatiosForModel(selectedModel)[0];
-            document.getElementById('model-btn-label').textContent = selectedModelName;
-            document.getElementById('ar-btn-label').textContent = selectedAr;
-            const t2iResolutions = getResolutionsForModel(selectedModel);
-            qualityBtn.style.display = t2iResolutions.length > 0 ? 'flex' : 'none';
-            if (t2iResolutions.length > 0) document.getElementById('quality-btn-label').textContent = t2iResolutions[0];
-            picker.setMaxImages(1);
-            textarea.placeholder = 'Describe the image you want to create';
-        }
-    });
-    topRow.appendChild(picker.trigger);
-    container.appendChild(picker.panel);
-
-    const textarea = document.createElement('textarea');
-    textarea.placeholder = 'Describe the image you want to create';
-    textarea.className = 'flex-1 bg-transparent border-none text-white text-base md:text-xl placeholder:text-muted focus:outline-none resize-none pt-2.5 leading-relaxed min-h-[40px] max-h-[150px] md:max-h-[250px] overflow-y-auto custom-scrollbar';
-    textarea.rows = 1;
-    textarea.oninput = () => {
-        textarea.style.height = 'auto';
-        const maxHeight = window.innerWidth < 768 ? 150 : 250;
-        textarea.style.height = Math.min(textarea.scrollHeight, maxHeight) + 'px';
-    };
-
-    topRow.appendChild(textarea);
-    bar.appendChild(topRow);
-
-    // Bottom Row: Controls
-    const bottomRow = document.createElement('div');
-    bottomRow.className = 'flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4 px-2 pt-4 border-t border-white/5';
-
-    const controlsLeft = document.createElement('div');
-    controlsLeft.className = 'flex items-center gap-1.5 md:gap-2.5 relative overflow-x-auto no-scrollbar pb-1 md:pb-0';
-
-    const createControlBtn = (icon, label, id, tooltip) => {
-        const btn = document.createElement('button');
-        btn.id = id;
-        btn.className = 'flex items-center gap-1.5 md:gap-2.5 px-3 md:px-4 py-2 md:py-2.5 bg-white/5 hover:bg-white/10 rounded-xl md:rounded-2xl transition-all border border-white/5 group whitespace-nowrap';
-        if (tooltip) btn.setAttribute('data-tooltip', tooltip);
-        btn.innerHTML = `
-            ${icon}
-            <span id="${id}-label" class="text-xs font-bold text-white group-hover:text-primary transition-colors">${label}</span>
-            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="4" class="opacity-20 group-hover:opacity-100 transition-opacity"><path d="M6 9l6 6 6-6"/></svg>
-        `;
-        return btn;
-    };
-
-    const modelBtn = createControlBtn(`
-        <div class="w-5 h-5 bg-primary rounded-md flex items-center justify-center shadow-lg shadow-primary/20">
-            <span class="text-[10px] font-black text-black">G</span>
-        </div>
-    `, selectedModelName, 'model-btn', 'Select AI generation model');
-
-    const arBtn = createControlBtn(`
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" class="opacity-60 text-secondary"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/></svg>
-    `, selectedAr, 'ar-btn', 'Change aspect ratio');
-
-    const qualityBtn = createControlBtn(`
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" class="opacity-60 text-secondary"><path d="M6 2L3 6v15a2 2 0 002 2h14a2 2 0 002-2V6l-3-4H6z"/></svg>
-    `, '720p', 'quality-btn', 'Set output quality');
-
-    controlsLeft.appendChild(modelBtn);
-    controlsLeft.appendChild(arBtn);
-    controlsLeft.appendChild(qualityBtn);
-    
-    // Advanced options toggle button
-    const advancedBtn = createControlBtn(`
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" class="opacity-60 text-secondary"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-2 2 2 2 0 01-2-2v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83 0 2 2 0 010-2.83l.06-.06a1.65 1.65 0 001.82-.33 1.65 1.65 0 001-1.51V3a2 2 0 012-2 2 2 0 012 2v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 0 2 2 0 010 2.83l-.06.06a1.65 1.65 0 00-1.82.33A1.65 1.65 0 0019.4 9a1.65 1.65 0 00-1.51 1H21a2 2 0 012 2 2 2 0 01-2 2h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
-    `, 'Advanced', 'advanced-btn', 'Show advanced options');
-    controlsLeft.appendChild(advancedBtn);
-    
-    // Quick Tools toggle button
-    const toolsBtn = createControlBtn(`
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" class="opacity-60 text-secondary"><path d="M14.7 6.3a1 1 0 000 1.4l1.6 1.6a1 1 0 001.4 0l3.77-3.77a6 6 0 01-7.94 7.94l-6.91 6.91a2.12 2.12 0 01-3-3l6.91-6.91a6 6 0 017.94-7.94l-3.76 3.76z"/></svg>
-    `, 'Tools', 'tools-btn', 'Quick starters & prompt enhancer');
-    controlsLeft.appendChild(toolsBtn);
-    // Show quality button if the default model has quality/resolution options
-    const _initResolutions = getResolutionsForModel(defaultModel.id);
-    qualityBtn.style.display = _initResolutions.length > 0 ? 'flex' : 'none';
-    if (_initResolutions.length > 0) {
-        const qlabel = qualityBtn.querySelector('#quality-btn-label');
-        if (qlabel) qlabel.textContent = _initResolutions[0];
-    }
-
-    const generateBtn = document.createElement('button');
-    generateBtn.className = 'bg-primary text-black px-6 md:px-8 py-3 md:py-3.5 rounded-xl md:rounded-[1.5rem] font-black text-sm md:text-base hover:shadow-glow hover:scale-105 active:scale-95 transition-all flex items-center justify-center gap-2.5 w-full sm:w-auto shadow-lg';
-    generateBtn.setAttribute('data-tooltip', 'Generate AI image from prompt');
-    generateBtn.innerHTML = `Generate ✨`;
-
-    bottomRow.appendChild(controlsLeft);
-    bottomRow.appendChild(generateBtn);
-    bar.appendChild(bottomRow);
-    promptWrapper.appendChild(bar);
-    container.appendChild(promptWrapper);
-
-    const inlineInstructions = createInlineInstructions('image');
-    inlineInstructions.classList.add('max-w-4xl', 'mt-8');
-    container.appendChild(inlineInstructions);
-
-    // ==========================================
-    // 3. QUICK TOOLS PANEL (Prompt Enhancer + Quick Starters)
-    // ==========================================
-    const toolsPanel = document.createElement('div');
-    toolsPanel.className = 'w-full max-w-4xl mt-6 animate-fade-in-up hidden';
-    toolsPanel.id = 'tools-panel';
-    
-    // Build tools panel HTML
-    toolsPanel.innerHTML = `
-        <div class="bg-[#111]/90 backdrop-blur-xl border border-white/10 rounded-2xl p-5 flex flex-col gap-4">
-            <div class="flex items-center justify-between pb-3 border-b border-white/5">
-                <h3 class="text-sm font-bold text-white">Quick Tools</h3>
-                <button id="close-tools-btn" class="text-white/40 hover:text-white transition-colors">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
-                </button>
-            </div>
-            
-            <div class="flex flex-col lg:flex-row gap-6">
-                <!-- Quick Starters Section -->
-                <div class="flex-1">
-                    <h4 class="text-xs font-bold text-secondary uppercase tracking-wider mb-3">Quick Starters</h4>
-                    <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                        ${QUICK_PROMPTS.map(q => `
-                            <button class="quick-starter-btn px-3 py-2 rounded-lg text-xs font-bold bg-white/5 text-secondary hover:bg-white/10 hover:text-primary transition-all text-left border border-white/5 hover:border-primary/30" data-prompt="${q.prompt}">
-                                ${q.label}
-                            </button>
-                        `).join('')}
-                    </div>
-                </div>
-                
-                <!-- Prompt Enhancer Section -->
-                <div class="flex-1">
-                    <h4 class="text-xs font-bold text-secondary uppercase tracking-wider mb-3">Prompt Enhancer</h4>
-                    <div class="flex flex-col gap-3">
-                        <input type="text" id="base-prompt-input" 
-                            placeholder="Enter base prompt..."
-                            class="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-2.5 text-white text-sm placeholder:text-muted focus:outline-none focus:border-primary/50 transition-colors">
-                        
-                        <div>
-                            <label class="text-[10px] font-bold text-muted uppercase tracking-wider mb-2 block">Enhancement Tags</label>
-                            <div id="enhance-tags-area" class="flex flex-wrap gap-1.5">
-                                ${Object.entries(ENHANCE_TAGS).map(([category, tags]) => 
-                                    tags.map(tag => `<button class="enhance-tag-btn px-2 py-1 rounded-full text-[10px] font-bold bg-white/5 text-secondary hover:bg-white/10 transition-all" data-tag="${tag}">${tag}</button>`).join('')
-                                ).join('')}
-                            </div>
-                        </div>
-                        
-                        <div class="flex flex-col gap-2">
-                            <label class="text-[10px] font-bold text-muted uppercase tracking-wider">Enhanced Prompt</label>
-                            <div id="enhanced-prompt-display" class="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-2.5 text-white text-xs min-h-[40px]"></div>
-                            <div class="flex gap-2">
-                                <button id="copy-enhanced-btn" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-white/5 text-secondary hover:bg-white/10 transition-all">
-                                    Copy
-                                </button>
-                                <button id="use-enhanced-btn" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-primary text-black hover:shadow-glow transition-all">
-                                    Use in Generator
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </div>
-    `;
-    
-    container.appendChild(toolsPanel);
-
-    // ==========================================
-    // 4. ADVANCED OPTIONS PANEL
-    // ==========================================
-    const STYLE_PRESETS = ['None', 'Photorealistic', 'Anime', 'Cinematic', 'Oil Painting', 'Watercolor', 'Digital Art', 'Concept Art', 'Cyberpunk'];
-    
-    const advancedPanel = document.createElement('div');
-    advancedPanel.className = 'w-full max-w-4xl mt-6 animate-fade-in-up hidden';
-    advancedPanel.id = 'advanced-panel';
-    advancedPanel.innerHTML = `
-        <div class="bg-[#111]/90 backdrop-blur-xl border border-white/10 rounded-2xl p-5 flex flex-col gap-4">
-            <div class="flex items-center justify-between pb-3 border-b border-white/5">
-                <h3 class="text-sm font-bold text-white">Advanced Options</h3>
-                <button id="close-adv-btn" class="text-white/40 hover:text-white transition-colors">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
-                </button>
-            </div>
-            
-            <!-- Style Presets -->
-            <div class="flex flex-col gap-2">
-                <label class="text-xs font-bold text-secondary uppercase tracking-wider">Style Preset</label>
-                <div class="flex gap-2 flex-wrap">
-                    ${STYLE_PRESETS.map(s => `<button class="style-preset-btn px-3 py-1.5 rounded-lg text-xs font-bold bg-white/5 text-secondary hover:bg-white/10 transition-all" data-style="${s}">${s}</button>`).join('')}
-                </div>
-            </div>
-            
-            <!-- Negative Prompt -->
-            <div class="flex flex-col gap-2">
-                <label class="text-xs font-bold text-secondary uppercase tracking-wider">Negative Prompt</label>
-                <input type="text" id="negative-prompt-input" 
-                    placeholder="What to exclude from the image (e.g., blurry, distorted, watermark)"
-                    class="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-2.5 text-white text-sm placeholder:text-muted focus:outline-none focus:border-primary/50 transition-colors">
-            </div>
-            
-            <!-- Guidance Scale & Steps Row -->
-            <div class="flex gap-4 flex-wrap">
-                <div class="flex-1 min-w-[200px] flex flex-col gap-2">
-                    <div class="flex items-center justify-between">
-                        <label class="text-xs font-bold text-secondary uppercase tracking-wider">Guidance Scale</label>
-                        <span id="guidance-value" class="text-xs font-bold text-primary">7.5</span>
-                    </div>
-                    <input type="range" id="guidance-slider" min="1" max="20" step="0.5" value="7.5" 
-                        class="w-full h-2 bg-white/10 rounded-lg appearance-none cursor-pointer accent-primary">
-                </div>
-                
-                <div class="flex-1 min-w-[200px] flex flex-col gap-2">
-                    <div class="flex items-center justify-between">
-                        <label class="text-xs font-bold text-secondary uppercase tracking-wider">Steps</label>
-                        <span id="steps-value" class="text-xs font-bold text-primary">25</span>
-                    </div>
-                    <input type="range" id="steps-slider" min="1" max="50" step="1" value="25" 
-                        class="w-full h-2 bg-white/10 rounded-lg appearance-none cursor-pointer accent-primary">
-                </div>
-            </div>
-            
-            <!-- Seed -->
-            <div class="flex flex-col gap-2">
-                <div class="flex items-center justify-between">
-                    <label class="text-xs font-bold text-secondary uppercase tracking-wider">Seed</label>
-                    <button id="randomize-seed-btn" class="text-xs font-bold text-primary hover:text-primary/80 transition-colors">Randomize</button>
-                </div>
-                <input type="number" id="seed-input" 
-                    placeholder="-1 for random"
-                    value="-1"
-                    class="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-2.5 text-white text-sm placeholder:text-muted focus:outline-none focus:border-primary/50 transition-colors">
-            </div>
-            
-            <!-- Batch Count -->
-            <div class="flex flex-col gap-2">
-                <div class="flex items-center justify-between">
-                    <label class="text-xs font-bold text-secondary uppercase tracking-wider">Batch Count</label>
-                    <span id="batch-value" class="text-xs font-bold text-primary">1</span>
-                </div>
-                <input type="range" id="batch-slider" min="1" max="4" step="1" value="1" 
-                    class="w-full h-2 bg-white/10 rounded-lg appearance-none cursor-pointer accent-primary">
-            </div>
-            
-            <!-- Width & Height -->
-            <div class="flex gap-4 flex-wrap">
-                <div class="flex-1 min-w-[120px] flex flex-col gap-2">
-                    <label class="text-xs font-bold text-secondary uppercase tracking-wider">Width</label>
-                    <input type="number" id="width-input" 
-                        placeholder="Auto"
-                        value=""
-                        class="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-2.5 text-white text-sm placeholder:text-muted focus:outline-none focus:border-primary/50 transition-colors">
-                </div>
-                <div class="flex-1 min-w-[120px] flex flex-col gap-2">
-                    <label class="text-xs font-bold text-secondary uppercase tracking-wider">Height</label>
-                    <input type="number" id="height-input" 
-                        placeholder="Auto"
-                        value=""
-                        class="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-2.5 text-white text-sm placeholder:text-muted focus:outline-none focus:border-primary/50 transition-colors">
-                </div>
-            </div>
-            
-            <!-- Reference Strength (for I2I models) -->
-            <div class="flex flex-col gap-2">
-                <div class="flex items-center justify-between">
-                    <label class="text-xs font-bold text-secondary uppercase tracking-wider">Reference Strength</label>
-                    <span id="reference-strength-value" class="text-xs font-bold text-primary">50%</span>
-                </div>
-                <input type="range" id="reference-strength-slider" min="0" max="100" step="5" value="50" 
-                    class="w-full h-2 bg-white/10 rounded-lg appearance-none cursor-pointer accent-primary">
-                <p class="text-xs text-muted">How much to preserve the reference image characteristics</p>
-            </div>
-            
-            <!-- LoRA Model Selection -->
-            <div class="flex flex-col gap-2">
-                <label class="text-xs font-bold text-secondary uppercase tracking-wider">LoRA Model (Optional)</label>
-                <input type="text" id="lora-input" 
-                    placeholder="e.g., civitai:1642876@1864626"
-                    class="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-2.5 text-white text-sm placeholder:text-muted focus:outline-none focus:border-primary/50 transition-colors">
-                <div class="flex items-center gap-2 mt-1">
-                    <label class="text-xs font-bold text-secondary">LoRA Weight:</label>
-                    <input type="number" id="lora-weight-input" 
-                        value="1.0" min="0" max="4" step="0.1"
-                        class="w-20 bg-white/5 border border-white/10 rounded-xl px-3 py-1.5 text-white text-sm focus:outline-none focus:border-primary/50 transition-colors">
-                </div>
-                <p class="text-xs text-muted">Enter a LoRA model ID from Civitai (format: civitai:id@version)</p>
-            </div>
-        </div>
-    `;
-    container.appendChild(advancedPanel);
-
-    // Advanced panel toggle logic
-    const toggleAdvanced = () => {
-        showAdvanced = !showAdvanced;
-        advancedPanel.classList.toggle('hidden', !showAdvanced);
-        document.getElementById('advanced-btn-label').textContent = showAdvanced ? 'Less' : 'Advanced';
-    };
-    
-    // Add tools panel and advanced panel to container first before accessing their elements
-    container.appendChild(toolsPanel);
-    container.appendChild(advancedPanel);
-    
-    // Now set up event handlers after elements are in DOM
-    advancedBtn.onclick = toggleAdvanced;
-    const closeAdvBtn = advancedPanel.querySelector('#close-adv-btn');
-    if (closeAdvBtn) closeAdvBtn.onclick = toggleAdvanced;
-    
-    // Quick Tools Panel toggle
-    const toggleTools = () => {
-        showToolsPanel = !showToolsPanel;
-        toolsPanel.classList.toggle('hidden', !showToolsPanel);
-        if (showToolsPanel) {
-            // Close advanced panel when opening tools
-            if (!showAdvanced) {
-                showAdvanced = true;
-                advancedPanel.classList.remove('hidden');
-            }
-        }
-        document.getElementById('tools-btn-label').textContent = showToolsPanel ? 'Tools' : 'Tools';
-    };
-    
-    toolsBtn.onclick = toggleTools;
-    const closeToolsBtn = toolsPanel.querySelector('#close-tools-btn');
-    if (closeToolsBtn) closeToolsBtn.onclick = toggleTools;
-    
-    // Quick Starter buttons
-    const quickStarterBtns = toolsPanel.querySelectorAll('.quick-starter-btn');
-    quickStarterBtns.forEach(btn => {
-        btn.onclick = () => {
-            const prompt = btn.dataset.prompt;
-            textarea.value = prompt;
-            textarea.style.height = 'auto';
-            const maxHeight = window.innerWidth < 768 ? 150 : 250;
-            textarea.style.height = Math.min(textarea.scrollHeight, maxHeight) + 'px';
-            // Close tools panel after selection
-            showToolsPanel = false;
-            toolsPanel.classList.add('hidden');
-        };
-    });
-    
-    // Prompt Enhancer - selected tags state
-    const enhanceSelectedTags = new Set();
-    const basePromptInput = toolsPanel.querySelector('#base-prompt-input');
-    const enhancedPromptDisplay = toolsPanel.querySelector('#enhanced-prompt-display');
-    
-    // Update enhanced prompt display
-    const updateEnhancedPrompt = () => {
-        const base = basePromptInput?.value?.trim() || '';
-        const tags = Array.from(enhanceSelectedTags).join(', ');
-        const enhanced = [base, tags].filter(p => p).join(', ');
-        if (enhancedPromptDisplay) {
-            enhancedPromptDisplay.textContent = enhanced || 'Your enhanced prompt will appear here...';
-            enhancedPromptDisplay.classList.toggle('text-muted', !enhanced);
-        }
-    };
-    
-    // Base prompt input handler
-    if (basePromptInput) {
-        basePromptInput.oninput = updateEnhancedPrompt;
-    }
-    
-    // Enhance tag buttons
-    const enhanceTagBtns = toolsPanel.querySelectorAll('.enhance-tag-btn');
-    enhanceTagBtns.forEach(btn => {
-        btn.onclick = () => {
-            const tag = btn.dataset.tag;
-            if (enhanceSelectedTags.has(tag)) {
-                enhanceSelectedTags.delete(tag);
-                btn.classList.remove('bg-primary', 'text-black');
-                btn.classList.add('bg-white/5', 'text-secondary');
-            } else {
-                enhanceSelectedTags.add(tag);
-                btn.classList.remove('bg-white/5', 'text-secondary');
-                btn.classList.add('bg-primary', 'text-black');
-            }
-            updateEnhancedPrompt();
-        };
-    });
-    
-    // Copy enhanced button
-    const copyEnhancedBtn = toolsPanel.querySelector('#copy-enhanced-btn');
-    if (copyEnhancedBtn) {
-        copyEnhancedBtn.onclick = () => {
-            const text = enhancedPromptDisplay?.textContent || '';
-            if (text && text !== 'Your enhanced prompt will appear here...') {
-                navigator.clipboard.writeText(text);
-                copyEnhancedBtn.textContent = 'Copied!';
-                setTimeout(() => { copyEnhancedBtn.textContent = 'Copy'; }, 1500);
-            }
-        };
-    }
-    
-    // Use enhanced button
-    const useEnhancedBtn = toolsPanel.querySelector('#use-enhanced-btn');
-    if (useEnhancedBtn) {
-        useEnhancedBtn.onclick = () => {
-            const text = enhancedPromptDisplay?.textContent || '';
-            if (text && text !== 'Your enhanced prompt will appear here...') {
-                textarea.value = text;
-                textarea.style.height = 'auto';
-                const maxHeight = window.innerWidth < 768 ? 150 : 250;
-                textarea.style.height = Math.min(textarea.scrollHeight, maxHeight) + 'px';
-                // Close tools panel after use
-                showToolsPanel = false;
-                toolsPanel.classList.add('hidden');
-            }
-        };
-    }
-    
-    // Negative prompt
-    const negPromptInput = advancedPanel.querySelector('#negative-prompt-input');
-    if (negPromptInput) negPromptInput.oninput = (e) => { negativePrompt = e.target.value; };
-    
-    // Guidance scale slider
-    const guidanceSlider = advancedPanel.querySelector('#guidance-slider');
-    const guidanceValue = advancedPanel.querySelector('#guidance-value');
-    if (guidanceSlider && guidanceValue) {
-        guidanceSlider.oninput = (e) => {
-            guidanceScale = parseFloat(e.target.value);
-            guidanceValue.textContent = guidanceScale;
-        };
-    }
-    
-    // Steps slider
-    const stepsSlider = advancedPanel.querySelector('#steps-slider');
-    const stepsValue = advancedPanel.querySelector('#steps-value');
-    if (stepsSlider && stepsValue) {
-        stepsSlider.oninput = (e) => {
-            steps = parseInt(e.target.value);
-            stepsValue.textContent = steps;
-        };
-    }
-    
-    // Seed input
-    const seedInput = advancedPanel.querySelector('#seed-input');
-    if (seedInput) seedInput.oninput = (e) => { seed = parseInt(e.target.value) || -1; };
-    
-    // Randomize seed button
-    const randSeedBtn = advancedPanel.querySelector('#randomize-seed-btn');
-    if (randSeedBtn) {
-        randSeedBtn.onclick = () => {
-            seed = Math.floor(Math.random() * 999999999);
-            if (seedInput) seedInput.value = seed;
-        };
-    }
-    
-    // Batch count slider
-    const batchSlider = advancedPanel.querySelector('#batch-slider');
-    const batchValueEl = advancedPanel.querySelector('#batch-value');
-    if (batchSlider && batchValueEl) {
-        batchSlider.oninput = (e) => {
-            batchCount = parseInt(e.target.value);
-            batchValueEl.textContent = batchCount;
-        };
-    }
-    
-    // Width input
-    const widthInput = advancedPanel.querySelector('#width-input');
-    if (widthInput) {
-        widthInput.oninput = (e) => {
-            customWidth = parseInt(e.target.value) || 0;
-        };
-    }
-    
-    // Height input
-    const heightInput = advancedPanel.querySelector('#height-input');
-    if (heightInput) {
-        heightInput.oninput = (e) => {
-            customHeight = parseInt(e.target.value) || 0;
-        };
-    }
-    
-    // Reference strength slider
-    const refStrengthSlider = advancedPanel.querySelector('#reference-strength-slider');
-    const refStrengthValue = advancedPanel.querySelector('#reference-strength-value');
-    if (refStrengthSlider && refStrengthValue) {
-        refStrengthSlider.oninput = (e) => {
-            referenceStrength = parseInt(e.target.value);
-            refStrengthValue.textContent = referenceStrength + '%';
-        };
-    }
-    
-    // LoRA input
-    const loraInput = advancedPanel.querySelector('#lora-input');
-    if (loraInput) {
-        loraInput.oninput = (e) => {
-            selectedLora = e.target.value.trim();
-        };
-    }
-    
-    // LoRA weight input
-    const loraWeightInput = advancedPanel.querySelector('#lora-weight-input');
-    if (loraWeightInput) {
-        loraWeightInput.oninput = (e) => {
-            loraWeight = parseFloat(e.target.value) || 1.0;
-        };
-    }
-    
-    // Style preset handlers
-    advancedPanel.querySelectorAll('.style-preset-btn').forEach(btn => {
-        btn.onclick = () => {
-            selectedStyle = btn.dataset.style;
-            advancedPanel.querySelectorAll('.style-preset-btn').forEach(b => {
-                b.classList.remove('bg-primary/20', 'text-primary', 'border-primary/30');
-                b.classList.add('bg-white/5', 'text-secondary');
-            });
-            btn.classList.add('bg-primary/20', 'text-primary', 'border-primary/30');
-            btn.classList.remove('bg-white/5', 'text-secondary');
-        };
-    });
-    // ==========================================
-    // 3. DROPDOWNS (Professional implementation)
-    // ==========================================
-    const dropdown = document.createElement('div');
-    dropdown.className = 'absolute bottom-[102%] left-2 z-50 transition-all opacity-0 pointer-events-none scale-95 origin-bottom-left glass rounded-3xl p-3 translate-y-2 w-[calc(100vw-3rem)] max-w-xs shadow-4xl border border-white/10 flex flex-col';
-
-    const showDropdown = (type, anchorBtn) => {
-        dropdown.innerHTML = '';
-        dropdown.classList.remove('opacity-0', 'pointer-events-none');
-        dropdown.classList.add('opacity-100', 'pointer-events-auto');
-
-        if (type === 'model') {
-            dropdown.classList.add('w-[calc(100vw-3rem)]', 'max-w-xs');
-            dropdown.classList.remove('max-w-[240px]', 'max-w-[200px]');
-            dropdown.innerHTML = `
-                <div class="flex flex-col h-full max-h-[70vh]">
-                    <div class="px-2 pb-3 mb-2 border-b border-white/5 shrink-0">
-                        <div class="flex items-center gap-3 bg-white/5 rounded-xl px-4 py-2.5 border border-white/5 focus-within:border-primary/50 transition-colors">
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" class="text-muted"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
-                            <input type="text" id="model-search" placeholder="Search models..." class="bg-transparent border-none text-xs text-white focus:ring-0 w-full p-0">
-                        </div>
-                    </div>
-                    <div class="text-[10px] font-bold text-secondary uppercase tracking-widest px-3 py-2 shrink-0">Available models</div>
-                    <div id="model-list-container" class="flex flex-col gap-1.5 overflow-y-auto custom-scrollbar pr-1 pb-2"></div>
-                </div>
-            `;
-            const list = dropdown.querySelector('#model-list-container');
-
-            const renderModels = (filter = '') => {
-                list.innerHTML = '';
-                const filtered = getCurrentModels().filter(m => m.name.toLowerCase().includes(filter.toLowerCase()) || m.id.toLowerCase().includes(filter.toLowerCase()));
-
-                filtered.forEach(m => {
-                    const item = document.createElement('div');
-                    item.className = `flex items-center justify-between p-3.5 hover:bg-white/5 rounded-2xl cursor-pointer transition-all border border-transparent hover:border-white/5 ${selectedModel === m.id ? 'bg-white/5 border-white/5' : ''}`;
-                    item.innerHTML = `
-                        <div class="flex items-center gap-3.5">
-                             <div class="w-10 h-10 ${m.family === 'kontext' ? 'bg-blue-500/10 text-blue-400' : m.family === 'effects' ? 'bg-purple-500/10 text-purple-400' : 'bg-primary/10 text-primary'} border border-white/5 rounded-xl flex items-center justify-center font-black text-sm shadow-inner uppercase">${m.name.charAt(0)}</div>
-                             <div class="flex flex-col gap-0.5">
-                                <span class="text-xs font-bold text-white tracking-tight">${m.name}</span>
-                             </div>
-                        </div>
-                        ${selectedModel === m.id ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#d9ff00" stroke-width="4"><polyline points="20 6 9 17 4 12"/></svg>' : ''}
-                    `;
-                    item.onclick = (e) => {
-                        e.stopPropagation();
-                        selectedModel = m.id;
-                        selectedModelName = m.name;
-                        const availableArs = getCurrentAspectRatios(selectedModel);
-                        selectedAr = availableArs[0];
-                        document.getElementById('model-btn-label').textContent = selectedModelName;
-                        document.getElementById('ar-btn-label').textContent = selectedAr;
-
-                        const validResolutions = getCurrentResolutions(selectedModel);
-                        qualityBtn.style.display = validResolutions.length > 0 ? 'flex' : 'none';
-                        if (validResolutions.length > 0) {
-                            document.getElementById('quality-btn-label').textContent = validResolutions[0];
-                        }
-
-                        // Update picker's max images when switching i2i models
-                        if (imageMode) {
-                            picker.setMaxImages(getMaxImagesForI2IModel(selectedModel));
-                        }
-
-                        closeDropdown();
-                    };
-                    list.appendChild(item);
-                });
-            };
-
-            renderModels();
-
-            const searchInput = dropdown.querySelector('#model-search');
-            searchInput.onclick = (e) => e.stopPropagation();
-            searchInput.oninput = (e) => renderModels(e.target.value);
-
-        } else if (type === 'ar') {
-            dropdown.classList.add('max-w-[240px]');
-            dropdown.innerHTML = `<div class="text-[10px] font-bold text-muted uppercase tracking-widest px-3 py-2 border-b border-white/5 mb-2">Aspect Ratio</div>`;
-            const list = document.createElement('div');
-            list.className = 'flex flex-col gap-1';
-
-            const availableArs = getCurrentAspectRatios(selectedModel);
-            availableArs.forEach(r => {
-                const item = document.createElement('div');
-                item.className = 'flex items-center justify-between p-3.5 hover:bg-white/5 rounded-2xl cursor-pointer transition-all group';
-                item.innerHTML = `
-                    <div class="flex items-center gap-4">
-                        <div class="w-6 h-6 border-2 border-white/20 rounded-md shadow-inner flex items-center justify-center group-hover:border-primary/50 transition-colors">
-                             <div class="w-3 h-3 bg-white/10 rounded-sm"></div>
-                        </div>
-                        <span class="text-xs font-bold text-white opacity-80 group-hover:opacity-100 transition-opacity">${r}</span>
-                    </div>
-                     ${selectedAr === r ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#d9ff00" stroke-width="4"><polyline points="20 6 9 17 4 12"/></svg>' : ''}
-                `;
-                item.onclick = (e) => {
-                    e.stopPropagation();
-                    selectedAr = r;
-                    document.getElementById('ar-btn-label').textContent = r;
-                    closeDropdown();
-                };
-                list.appendChild(item);
-            });
-            dropdown.appendChild(list);
-        } else if (type === 'quality') {
-            dropdown.classList.add('max-w-[200px]');
-            dropdown.innerHTML = `<div class="text-[10px] font-bold text-secondary uppercase tracking-widest px-3 py-2 border-b border-white/5 mb-2">Resolution</div>`;
-            const list = document.createElement('div');
-            list.className = 'flex flex-col gap-1';
-
-            const options = getCurrentResolutions(selectedModel);
-
-            options.forEach(opt => {
-                const item = document.createElement('div');
-                item.className = 'flex items-center justify-between p-3.5 hover:bg-white/5 rounded-2xl cursor-pointer transition-all group';
-                item.innerHTML = `
-                    <span class="text-xs font-bold text-white opacity-80 group-hover:opacity-100">${opt}</span>
-                     ${document.getElementById('quality-btn-label').textContent === opt ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#d9ff00" stroke-width="4"><polyline points="20 6 9 17 4 12"/></svg>' : ''}
-                `;
-                item.onclick = (e) => {
-                    e.stopPropagation();
-                    document.getElementById('quality-btn-label').textContent = opt;
-                    closeDropdown();
-                };
-                list.appendChild(item);
-            });
-            dropdown.appendChild(list);
-        }
-
-        // Position dropdown
-        const btnRect = anchorBtn.getBoundingClientRect();
-        const containerRect = container.getBoundingClientRect();
-
-        // Horizontal position
-        if (window.innerWidth < 768) {
-            // Center on mobile
-            dropdown.style.left = '50%';
-            dropdown.style.transform = 'translateX(-50%) translate(0, 8px)';
-        } else {
-            // Align with button on desktop
-            dropdown.style.left = `${btnRect.left - containerRect.left}px`;
-            dropdown.style.transform = 'translate(0, 8px)';
-        }
-
-        // Vertical position (always above button)
-        dropdown.style.bottom = `${containerRect.bottom - btnRect.top + 8}px`;
-    };
-
-    const closeDropdown = () => {
-        dropdown.classList.add('opacity-0', 'pointer-events-none');
-        dropdown.classList.remove('opacity-100', 'pointer-events-auto');
-        dropdownOpen = null;
-    };
-
-    modelBtn.onclick = (e) => {
-        e.stopPropagation();
-        if (dropdownOpen === 'model') closeDropdown();
-        else {
-            dropdownOpen = 'model';
-            showDropdown('model', modelBtn);
-        }
-    };
-
-    arBtn.onclick = (e) => {
-        e.stopPropagation();
-        if (dropdownOpen === 'ar') closeDropdown();
-        else {
-            dropdownOpen = 'ar';
-            showDropdown('ar', arBtn);
-        }
-    };
-
-    qualityBtn.onclick = (e) => {
-        e.stopPropagation();
-        if (dropdownOpen === 'quality') closeDropdown();
-        else {
-            dropdownOpen = 'quality';
-            showDropdown('quality', qualityBtn);
-        }
-    };
-
-    window.onclick = () => closeDropdown();
-    container.appendChild(dropdown);
-
-    // ==========================================
-    // 4. CANVAS AREA + HISTORY
-    // ==========================================
-    const generationHistory = [];
-
-    // History sidebar
-    const historySidebar = document.createElement('div');
-    historySidebar.className = 'fixed right-0 top-0 h-full w-20 md:w-24 bg-black/60 backdrop-blur-xl border-l border-white/5 z-50 flex flex-col items-center py-4 gap-3 overflow-y-auto transition-all duration-500 translate-x-full opacity-0';
-    historySidebar.id = 'history-sidebar';
-
-    const historyLabel = document.createElement('div');
-    historyLabel.className = 'text-[9px] font-bold text-muted uppercase tracking-widest mb-2 rotate-0';
-    historyLabel.textContent = 'History';
-    historySidebar.appendChild(historyLabel);
-
-    const historyList = document.createElement('div');
-    historyList.className = 'flex flex-col gap-2 w-full px-2';
-    historySidebar.appendChild(historyList);
-
-    container.appendChild(historySidebar);
-
-    // Main canvas
-    const canvas = document.createElement('div');
-    canvas.className = 'absolute inset-0 flex flex-col items-center justify-center p-4 min-[800px]:p-16 z-10 opacity-0 pointer-events-none transition-all duration-1000 translate-y-10 scale-95';
-
-    const imageContainer = document.createElement('div');
-    imageContainer.className = 'relative group';
-
-    const resultImg = document.createElement('img');
-    resultImg.className = 'max-h-[60vh] max-w-[80vw] rounded-3xl shadow-3xl border border-white/10 interactive-glow object-contain';
-    imageContainer.appendChild(resultImg);
-
-    // Canvas Controls
-    const canvasControls = document.createElement('div');
-    canvasControls.className = 'mt-6 flex gap-3 opacity-0 transition-opacity delay-500 duration-500 justify-center';
-
-    const regenerateBtn = document.createElement('button');
-    regenerateBtn.className = 'bg-white/10 hover:bg-white/20 px-6 py-2.5 rounded-2xl text-xs font-bold transition-all border border-white/5 backdrop-blur-lg text-white';
-    regenerateBtn.textContent = '↻ Regenerate';
-
-    const downloadBtn = document.createElement('button');
-    downloadBtn.className = 'bg-primary text-black px-6 py-2.5 rounded-2xl text-xs font-bold transition-all shadow-glow active:scale-95';
-    downloadBtn.textContent = '↓ Download';
-
-    const newPromptBtn = document.createElement('button');
-    newPromptBtn.className = 'bg-white/10 hover:bg-white/20 px-6 py-2.5 rounded-2xl text-xs font-bold transition-all border border-white/5 backdrop-blur-lg text-white';
-    newPromptBtn.textContent = '+ New';
-
-    canvasControls.appendChild(regenerateBtn);
-    canvasControls.appendChild(downloadBtn);
-    canvasControls.appendChild(newPromptBtn);
-
-    canvas.appendChild(imageContainer);
-    canvas.appendChild(canvasControls);
-    container.appendChild(canvas);
-
-    // --- Helper: Show image in canvas ---
-    const showImageInCanvas = (imageUrl) => {
-        // Fully hide hero and prompt
-        hero.classList.add('hidden');
-        promptWrapper.classList.add('hidden');
-
-        resultImg.src = imageUrl;
-        resultImg.onload = () => {
-            canvas.classList.remove('opacity-0', 'pointer-events-none', 'translate-y-10', 'scale-95');
-            canvas.classList.add('opacity-100', 'translate-y-0', 'scale-100');
-            canvasControls.classList.remove('opacity-0');
-            canvasControls.classList.add('opacity-100');
-        };
-    };
-
-    // --- Helper: Add to history ---
-    const addToHistory = (entry) => {
-        generationHistory.unshift(entry);
-
-        // Save to localStorage
-        localStorage.setItem('muapi_history', JSON.stringify(generationHistory.slice(0, 50)));
-
-        // Show sidebar
-        historySidebar.classList.remove('translate-x-full', 'opacity-0');
-        historySidebar.classList.add('translate-x-0', 'opacity-100');
-
-        renderHistory();
-    };
-
-    const renderHistory = () => {
-        historyList.innerHTML = '';
-        generationHistory.forEach((entry, idx) => {
-            const thumb = document.createElement('div');
-            thumb.className = `relative group/thumb cursor-pointer rounded-xl overflow-hidden border-2 transition-all duration-300 ${idx === 0 ? 'border-primary shadow-glow' : 'border-white/10 hover:border-white/30'}`;
-
-            thumb.innerHTML = `
-                <img src="${entry.url}" alt="${entry.prompt?.substring(0, 30) || 'Generated'}" class="w-full aspect-square object-cover">
-                <div class="absolute inset-0 bg-black/60 opacity-0 group-hover/thumb:opacity-100 transition-opacity flex items-center justify-center gap-1">
-                    <button class="hist-download p-1.5 bg-primary rounded-lg text-black hover:scale-110 transition-transform" title="Download">
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
-                    </button>
-                </div>
-            `;
-
-            thumb.onclick = (e) => {
-                if (e.target.closest('.hist-download')) {
-                    downloadImage(entry.url, `muapi-${entry.id || idx}.jpg`);
-                    return;
-                }
-                showImageInCanvas(entry.url);
-                // Update active border
-                historyList.querySelectorAll('div').forEach(t => {
-                    t.classList.remove('border-primary', 'shadow-glow');
-                    t.classList.add('border-white/10');
-                });
-                thumb.classList.remove('border-white/10');
-                thumb.classList.add('border-primary', 'shadow-glow');
-            };
-
-            historyList.appendChild(thumb);
-        });
-    };
-
-    // --- Helper: Download image ---
-    const downloadImage = async (url, filename) => {
-        try {
-            const response = await fetch(url);
-            const blob = await response.blob();
-            const blobUrl = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = blobUrl;
-            a.download = filename;
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-            URL.revokeObjectURL(blobUrl);
-        } catch (err) {
-            // Fallback: open in new tab
-            window.open(url, '_blank');
-        }
-    };
-
-    // --- Load history from localStorage ---
-    try {
-        const saved = JSON.parse(localStorage.getItem('muapi_history') || '[]');
-        if (saved.length > 0) {
-            saved.forEach(e => generationHistory.push(e));
-            historySidebar.classList.remove('translate-x-full', 'opacity-0');
-            historySidebar.classList.add('translate-x-0', 'opacity-100');
-            renderHistory();
-        }
-    } catch (e) { /* ignore */ }
-
-    // --- Resume any pending image generations from a previous session ---
-    (async () => {
-        const pending = getPendingJobs('image');
-        if (!pending.length) return;
-
-        const apiKey = localStorage.getItem('muapi_key');
-        if (!apiKey) return; // can't poll without key; jobs remain for next time
-
-        const banner = document.createElement('div');
-        banner.className = 'fixed top-4 left-1/2 -translate-x-1/2 z-[200] bg-[#111] border border-white/10 text-white text-sm px-5 py-3 rounded-2xl shadow-xl flex items-center gap-3';
-        banner.innerHTML = `<span class="animate-spin text-primary">◌</span> <span class="banner-text">Resuming ${pending.length} pending generation${pending.length > 1 ? 's' : ''}…</span>`;
-        document.body.appendChild(banner);
-
-        let remaining = pending.length;
-        pending.forEach(async (job) => {
-            const elapsedAttempts = Math.floor((Date.now() - job.submittedAt) / job.interval);
-            const attemptsLeft = Math.max(1, job.maxAttempts - elapsedAttempts);
-            try {
-                const result = await muapi.pollForResult(job.requestId, apiKey, attemptsLeft, job.interval);
-                const url = result.outputs?.[0] || result.url || result.output?.url;
-                if (url) {
-                    addToHistory({ id: job.requestId, url, ...job.historyMeta, timestamp: new Date().toISOString() });
-                }
-            } catch (e) {
-                console.warn('[ImageStudio] Pending job failed on resume:', job.requestId, e.message);
-            } finally {
-                removePendingJob(job.requestId);
-                remaining--;
-                if (remaining === 0) banner.remove();
-                else banner.querySelector('.banner-text').textContent = `Resuming ${remaining} pending generation${remaining > 1 ? 's' : ''}…`;
-            }
-        });
-    })();
-
-    // --- Button Handlers ---
-    downloadBtn.onclick = () => {
-        const current = resultImg.src;
-        if (current) {
-            const entry = generationHistory.find(e => e.url === current);
-            downloadImage(current, `muapi-${entry?.id || 'image'}.jpg`);
-        }
-    };
-
-    regenerateBtn.onclick = () => {
-        generateBtn.click();
-    };
-
-    newPromptBtn.onclick = () => {
-        // Reset to prompt view
-        canvas.classList.add('opacity-0', 'pointer-events-none', 'translate-y-10', 'scale-95');
-        canvas.classList.remove('opacity-100', 'translate-y-0', 'scale-100');
-        canvasControls.classList.add('opacity-0');
-        canvasControls.classList.remove('opacity-100');
-        // Restore hero and prompt
-        hero.classList.remove('hidden', 'opacity-0', 'scale-95', '-translate-y-10', 'pointer-events-none');
-        promptWrapper.classList.remove('hidden', 'opacity-40');
-        textarea.value = '';
-        picker.reset();
-        uploadedImageUrls = [];
-        picker.setMaxImages(1);
-        // Reset to t2i mode
-        imageMode = false;
-        selectedModel = t2iModels[0].id;
-        selectedModelName = t2iModels[0].name;
-        selectedAr = getAspectRatiosForModel(selectedModel)[0];
-        document.getElementById('model-btn-label').textContent = selectedModelName;
-        document.getElementById('ar-btn-label').textContent = selectedAr;
-        const resetResolutions = getResolutionsForModel(selectedModel);
-        qualityBtn.style.display = resetResolutions.length > 0 ? 'flex' : 'none';
-        if (resetResolutions.length > 0) document.getElementById('quality-btn-label').textContent = resetResolutions[0];
-        textarea.placeholder = 'Describe the image you want to create';
-        textarea.focus();
-    };
-
-    // ==========================================
-    // 5. GENERATION LOGIC
-    // ==========================================
-    generateBtn.onclick = async () => {
-        const prompt = textarea.value.trim();
-        if (imageMode) {
-            if (uploadedImageUrls.length === 0) {
-                alert('Please upload a reference image first.');
-                return;
-            }
-        } else {
-            if (!prompt) {
-                alert('Please enter a prompt to generate an image.');
-                return;
-            }
-        }
-
-        const apiKey = localStorage.getItem('muapi_key');
-        if (!apiKey) {
-            AuthModal(() => generateBtn.click());
-            return;
-        }
-
-        hero.classList.add('opacity-0', 'scale-95', '-translate-y-10', 'pointer-events-none');
-        generateBtn.disabled = true;
-        generateBtn.innerHTML = `<span class="animate-spin inline-block mr-2 text-black">◌</span> Generating...`;
-
-        let hadError = false;
-        let capturedRequestId = null;
-        const historyMeta = { prompt, model: selectedModel, aspect_ratio: selectedAr };
-
-        try {
-            let res;
-            const qualityLabel = document.getElementById('quality-btn-label')?.textContent;
-            if (imageMode) {
-                const genParams = {
-                    model: selectedModel,
-                    images_list: uploadedImageUrls,
-                    image_url: uploadedImageUrls[0], // backward compat for single-image models
-                    aspect_ratio: selectedAr,
-                    onRequestId: (rid) => {
-                        capturedRequestId = rid;
-                        savePendingJob({ requestId: rid, studioType: 'image', historyMeta, maxAttempts: 60, interval: 2000, submittedAt: Date.now() });
-                    }
-                };
-                if (prompt) genParams.prompt = prompt;
-                const qualityField = getCurrentQualityField(selectedModel);
-                if (qualityField && qualityLabel) genParams[qualityField] = qualityLabel;
-                res = await muapi.generateI2I(genParams);
-            } else {
-                const genParams = {
-                    model: selectedModel,
-                    prompt,
-                    aspect_ratio: selectedAr,
-                    onRequestId: (rid) => {
-                        capturedRequestId = rid;
-                        savePendingJob({ requestId: rid, studioType: 'image', historyMeta, maxAttempts: 60, interval: 2000, submittedAt: Date.now() });
-                    }
-                };
-                const qualityField = getCurrentQualityField(selectedModel);
-                if (qualityField && qualityLabel) genParams[qualityField] = qualityLabel;
-                res = await muapi.generateImage(genParams);
-            }
-
-            console.log('[ImageStudio] Full response:', res);
-
-            if (res && res.url) {
-                if (capturedRequestId) removePendingJob(capturedRequestId);
-                addToHistory({
-                    id: res.id || capturedRequestId || Date.now().toString(),
-                    url: res.url,
-                    prompt: prompt,
-                    model: selectedModel,
-                    aspect_ratio: selectedAr,
-                    timestamp: new Date().toISOString()
-                });
-                showImageInCanvas(res.url);
-            } else {
-                console.error('[ImageStudio] No image URL in response:', res);
-                throw new Error('No image URL returned by API');
-            }
-        } catch (e) {
-            hadError = true;
-            if (capturedRequestId) removePendingJob(capturedRequestId);
-            console.error(e);
-            // Restore hero so the page doesn't look broken after a failed generation
-            hero.classList.remove('opacity-0', 'scale-95', '-translate-y-10', 'pointer-events-none');
-            generateBtn.innerHTML = `Error: ${e.message.slice(0, 60)}`;
-            setTimeout(() => {
-                generateBtn.innerHTML = `Generate ✨`;
-            }, 4000);
-        } finally {
-            generateBtn.disabled = false;
-            // Only reset the label on success; the catch timeout handles the error case
-            if (!hadError) generateBtn.innerHTML = `Generate ✨`;
-        }
-    };
-
-    return container;
+// ── Image card factory ───────────────────────────────────────────────────────
+function createImageCard(url, prompt) {
+  const card = document.createElement('div');
+  card.className = 'img-card';
+
+  const img = document.createElement('img');
+  img.src = url;
+  img.alt = prompt;
+  img.loading = 'lazy';
+
+  const overlay = document.createElement('div');
+  overlay.className = 'img-card-overlay';
+
+  // Download button
+  const dlBtn = document.createElement('button');
+  dlBtn.className = 'img-action-btn';
+  dlBtn.textContent = '↓ 保存';
+  dlBtn.onclick = (e) => {
+    e.stopPropagation();
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `nanobana-${Date.now()}.jpg`;
+    a.click();
+  };
+
+  // Copy prompt button
+  const cpBtn = document.createElement('button');
+  cpBtn.className = 'img-action-btn';
+  cpBtn.textContent = '📋 プロンプト';
+  cpBtn.onclick = async (e) => {
+    e.stopPropagation();
+    await navigator.clipboard.writeText(prompt).catch(() => {});
+    cpBtn.textContent = '✓ コピー済み';
+    setTimeout(() => { cpBtn.textContent = '📋 プロンプト'; }, 2000);
+  };
+
+  overlay.appendChild(dlBtn);
+  overlay.appendChild(cpBtn);
+  card.appendChild(img);
+  card.appendChild(overlay);
+
+  return card;
 }

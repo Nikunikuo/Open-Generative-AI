@@ -1,8 +1,8 @@
 import './globals.css';
 
 export const metadata = {
-  title: 'Open Generative AI — Free AI Image & Video Studio',
-  description: 'Generate AI images and videos using 200+ models — Flux, Midjourney, Kling, Veo, Seedance and more. Free open-source alternative to Higgsfield AI.',
+  title: 'Imagen Studio — Google Imagen 3',
+  description: 'Text-to-image with Google Imagen 3 (Gemini API). Server uses GEMINI_API_KEY only.',
 };
 
 export default function RootLayout({ children }) {

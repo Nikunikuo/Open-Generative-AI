@@ -63,12 +63,42 @@ export const APERTURE_EFFECT = {
  * @param {string} aperture 
  * @returns {string} The compiled prompt
  */
+// Keywords that indicate illustration/non-photo styles
+const ILLUSTRATION_KEYWORDS = [
+    'anime', 'アニメ', 'manga', 'マンガ', '漫画', 'cartoon', 'illustration', 'イラスト',
+    'drawing', 'painted', 'watercolor', 'sketch', 'cel shading', 'pixel art',
+    'chibi', 'kawaii', 'かわいい', 'stylized', 'flat color', '2d', '2D',
+];
+
+/**
+ * Returns true if the prompt is asking for a non-photographic style.
+ * @param {string} prompt
+ */
+function isIllustrationStyle(prompt) {
+    const lower = prompt.toLowerCase();
+    return ILLUSTRATION_KEYWORDS.some(kw => lower.includes(kw.toLowerCase()));
+}
+
 export function buildNanoBananaPrompt(basePrompt, camera, lens, focalLength, aperture) {
     const cameraDesc = CAMERA_MAP[camera] || camera;
     const lensDesc = LENS_MAP[lens] || lens;
     const perspective = FOCAL_PERSPECTIVE[focalLength] || "";
     const depthEffect = APERTURE_EFFECT[aperture] || "";
 
+    // Detect illustration/anime style and skip photography-specific tags
+    if (isIllustrationStyle(basePrompt)) {
+        const illustrationQuality = ["ultra-detailed", "high quality", "masterpiece"];
+        const parts = [
+            basePrompt,
+            // Keep lens/focal for composition hints (e.g. "85mm portrait perspective")
+            perspective ? `${focalLength}mm ${perspective}` : null,
+            depthEffect || null,
+            illustrationQuality.join(", "),
+        ];
+        return parts.filter(p => p && p.trim() !== "").join(", ");
+    }
+
+    // Photorealistic path — full camera rig description
     const qualityTags = [
         "professional photography",
         "ultra-detailed",
