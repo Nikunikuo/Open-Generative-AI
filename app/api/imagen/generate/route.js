@@ -60,7 +60,15 @@ export async function POST(request) {
 
   const ai = new GoogleGenAI({ apiKey: key.trim() });
   const references = Array.isArray(body.references) ? body.references : [];
-  
+  const charRefs = references.filter((r) => r && r.type === "character");
+
+  /** dataUrl 欠落・履歴から復元された参照などで undefined になり得る */
+  function base64FromDataUrl(dataUrl) {
+    if (typeof dataUrl !== "string" || !dataUrl.includes(",")) return null;
+    const b64 = dataUrl.split(",")[1];
+    return b64 || null;
+  }
+
   // ─── Step 0: Negative Prompt to Positive Constraint Translation (Pre-processing) ───
   let positiveConstraintText = "";
   if (negativePromptStr) {
@@ -94,7 +102,7 @@ export async function POST(request) {
           if (match) {
               const ref = references.find(r => r.tag === part);
               if (ref) {
-                  const base64Data = ref.dataUrl.split(",")[1];
+                  const base64Data = base64FromDataUrl(ref.dataUrl);
                   if (!base64Data) continue;
                   if (ref.type === "character") {
                       charCount++;
@@ -113,7 +121,7 @@ export async function POST(request) {
       }
       for (let ref of references) {
           if (!ref._used) {
-              const base64Data = ref.dataUrl.split(",")[1];
+              const base64Data = base64FromDataUrl(ref.dataUrl);
               if (!base64Data) continue;
               if (ref.type === "character") {
                   charCount++;
@@ -133,7 +141,6 @@ export async function POST(request) {
   // Apply Strict Constraints
   let strictText = "【厳密な禁止事項・厳守事項（必ず守ること）】\n";
   let hasConstraints = false;
-  const charRefs = references.filter(r => r.type === "character");
   if (charRefs.length > 0) {
       if (charRefs.length === 1) {
           strictText += "・提供されたキャラクター資料のアイデンティティ（顔立ち、髪型、体型、特徴的なディテール）を「同一人物に見えるレベルで」完全に維持・踏襲すること。\n";

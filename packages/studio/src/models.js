@@ -7,6 +7,18 @@ export const DEFAULT_IMAGE_MODEL_ID = "gemini-3.1-flash-image-preview";
 
 export const t2iModels = [
   {
+    id: "novita-sdxl-base",
+    name: "Novita · SDXL Base 1.0",
+    provider: "novita-txt2img",
+    inputs: { aspect_ratio: { default: "16:9" } },
+  },
+  {
+    id: "novita-animagine-xl-v31",
+    name: "Novita · Animagine XL V3.1",
+    provider: "novita-txt2img",
+    inputs: { aspect_ratio: { default: "16:9" } },
+  },
+  {
     id: "gemini-3.1-flash-image-preview",
     name: "Nano Banana 2",
     provider: "gemini-native-image",

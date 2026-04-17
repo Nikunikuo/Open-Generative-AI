@@ -5,7 +5,8 @@ import { generateImage } from "../muapi.js";
 import { t2iModels, getModelById } from "../models.js";
 import ReferenceImageStrip from "./ReferenceImageStrip";
 import CameraControls from "./CameraControls";
-import { buildNanoBananaPrompt } from "../lib/promptUtils.js";
+import { buildT2iPromptForProvider } from "../lib/promptUtils.js";
+import { readHistoryFromDb, writeHistoryToDb } from "../lib/historyStore.js";
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 function modelLabel(id) {
@@ -32,9 +33,15 @@ function formatTs(iso) {
   return diffD === 1 ? "昨日" : `${diffD}日前`;
 }
 
+/** 外部ホスト（Novita S3 等）の署名 URL は Referer で弾かれることがある */
+function imgDisplayProps(url) {
+  if (!url || typeof url !== "string") return {};
+  return /^https?:\/\//i.test(url) ? { referrerPolicy: "no-referrer" } : {};
+}
+
 async function dlImage(url, filename) {
   try {
-    const blob = await fetch(url).then(r => r.blob());
+    const blob = await fetch(url, { referrerPolicy: "no-referrer" }).then(r => r.blob());
     const a = Object.assign(document.createElement("a"), {
       href: URL.createObjectURL(blob), download: filename,
     });
@@ -48,7 +55,13 @@ const RESOLUTIONS = ["HD", "FHD", "2K", "4K", "8K"];
 
 // ── Main Component ────────────────────────────────────────────────────────────
 export default function ImageStudio() {
-  const PERSIST_KEY = "hg_imagestudio_v4";
+  const SETTINGS_KEY = "hg_imagestudio_settings_v5";
+  const LEGACY_SETTINGS_KEY = "hg_imagestudio_v4";
+  const LEGACY_HISTORY_KEY = "hg_imagestudio_history_v2";
+  const LEGACY_HISTORY_BACKUP_KEY = "hg_imagestudio_history_v1";
+  
+  // Novita アカウントで存在する LoRA 名のみ有効。存在しない名前を送ると崩れた画像になり得るためプリセットは「なし」のみ（自前 ID は入力）
+  const PRESET_LORAS = [{ name: "なし", id: "" }];
 
   const [selectedModelId, setSelectedModelId] = useState(t2iModels[0].id);
   const [selectedAr,      setSelectedAr]      = useState("16:9");
@@ -58,6 +71,9 @@ export default function ImageStudio() {
   const [negativeEnabled, setNegativeEnabled] = useState(false);
   const [quantity,        setQuantity]        = useState(1);
   const [aiPrompt,        setAiPrompt]        = useState(false);
+  const [selectedLoraId,  setSelectedLoraId]  = useState(""); // empty means no LoRA
+  const [loraStrength,    setLoraStrength]    = useState(0.8);
+  const [loraDrop,        setLoraDrop]        = useState(false);
 
   // Camera State
   const [cameraState, setCameraState] = useState({
@@ -69,6 +85,8 @@ export default function ImageStudio() {
   const [showCamera, setShowCamera] = useState(false);
 
   const [references, setReferences] = useState([]);
+  const [novitaImageMode, setNovitaImageMode] = useState("txt2img");
+  const [img2imgStrength, setImg2imgStrength] = useState(0.45);
   const fileInputRef = useRef(null);
   const [uploadType, setUploadType] = useState("general");
 
@@ -81,52 +99,249 @@ export default function ImageStudio() {
   const [activeTab,       setActiveTab]       = useState("personal");
   const [history,         setHistory]         = useState([]);
   const [monthCount,      setMonthCount]      = useState(0);
+  const [historyHydrated, setHistoryHydrated] = useState(false);
 
   const taRef        = useRef(null);
   const modelDDRef   = useRef(null);
   const arDDRef      = useRef(null);
   const resDDRef     = useRef(null);
+  const loraDDRef    = useRef(null);
+  const novitaRefreshSeenRef = useRef(new Set());
   const selectedModel = getModelById(selectedModelId) ?? t2iModels[0];
+
+  const parseNovitaTaskIdFromAny = (img) => {
+    if (!img || typeof img !== "object") return null;
+    const fromField =
+      (typeof img.novitaTaskId === "string" && img.novitaTaskId) ||
+      (typeof img.task_id === "string" && img.task_id) ||
+      null;
+    if (fromField) return fromField;
+    if (typeof img.id === "string") {
+      const m = img.id.match(/^novita-([0-9a-f-]{30,})$/i);
+      if (m?.[1]) return m[1];
+    }
+    return null;
+  };
+
+  const normalizeStoredHistory = (input) => {
+    let storedHistory = Array.isArray(input) ? input : [];
+    if (storedHistory.length > 0 && storedHistory[0].url) {
+      storedHistory = [{ id: "legacy", prompt: "以前に生成された画像", images: storedHistory }];
+    }
+    storedHistory = storedHistory
+      .map((g) => ({
+        ...g,
+        images: Array.isArray(g.images) ? g.images.filter((img) => !img.isGenerating) : [],
+      }))
+      .filter((g) => g.images.length > 0);
+    return storedHistory;
+  };
+
+  const compactHistoryForStorage = (groups) => {
+    const arr = Array.isArray(groups) ? groups : [];
+    return arr.map((g) => ({
+      id: g.id,
+      prompt: g.prompt,
+      negativePrompt: g.negativePrompt,
+      model: g.model,
+      aspect_ratio: g.aspect_ratio,
+      resolution: g.resolution,
+      timestamp: g.timestamp,
+      // fullPrompt は巨大になりやすいので保存しない（消滅対策）
+      references: Array.isArray(g.references)
+        ? g.references.map((r) => ({ id: r.id, tag: r.tag, type: r.type, mimeType: r.mimeType }))
+        : [],
+      images: (Array.isArray(g.images) ? g.images : []).map((img) => {
+        const taskId = parseNovitaTaskIdFromAny(img);
+        const compact = {
+          id: img.id,
+          isGenerating: Boolean(img.isGenerating),
+          isError: Boolean(img.isError),
+          errorMessage: img.isError ? String(img.errorMessage || "").slice(0, 180) : undefined,
+          resolution: img.resolution,
+          url: img.url, // 表示即時性のため残す
+        };
+        if (taskId) {
+          compact.novitaTaskId = taskId;
+          compact.task_id = taskId;
+        }
+        return compact;
+      }),
+    }));
+  };
+
+  const writeHistorySafely = async (rawHistory) => {
+    let next = Array.isArray(rawHistory) ? [...rawHistory] : [];
+    while (next.length >= 0) {
+      try {
+        const storable = compactHistoryForStorage(next);
+        await writeHistoryToDb(storable);
+        return next;
+      } catch {
+        if (next.length === 0) return [];
+        next = next.slice(0, Math.max(0, next.length - 5));
+      }
+    }
+    return [];
+  };
 
   /* persistence */
   useEffect(() => {
-    try {
-      const d = JSON.parse(localStorage.getItem(PERSIST_KEY) ?? "{}");
-      if (d.selectedModelId && getModelById(d.selectedModelId)) setSelectedModelId(d.selectedModelId);
-      if (d.selectedAr) setSelectedAr(d.selectedAr);
-      if (d.selectedRes) setSelectedRes(d.selectedRes);
-      if (d.prompt)     setPrompt(d.prompt);
-      if (d.negativePrompt) setNegativePrompt(d.negativePrompt);
-      if (typeof d.negativeEnabled === "boolean") setNegativeEnabled(d.negativeEnabled);
-      
-      let storedHistory = d.history || [];
-      if (storedHistory.length > 0 && storedHistory[0].url) {
-         storedHistory = [{ id: "legacy", prompt: "以前に生成された画像", images: storedHistory }];
+    let cancelled = false;
+    (async () => {
+      try {
+        const d = JSON.parse(
+          localStorage.getItem(SETTINGS_KEY) ??
+            localStorage.getItem(LEGACY_SETTINGS_KEY) ??
+            "{}",
+        );
+        if (d.selectedModelId && getModelById(d.selectedModelId)) setSelectedModelId(d.selectedModelId);
+        if (d.selectedAr) setSelectedAr(d.selectedAr);
+        if (d.selectedRes) setSelectedRes(d.selectedRes);
+        if (d.prompt) setPrompt(d.prompt);
+        if (d.negativePrompt) setNegativePrompt(d.negativePrompt);
+        if (typeof d.negativeEnabled === "boolean") setNegativeEnabled(d.negativeEnabled);
+
+        let storedHistory = [];
+        try {
+          const fromDb = await readHistoryFromDb();
+          if (Array.isArray(fromDb) && fromDb.length > 0) storedHistory = fromDb;
+        } catch {}
+        if (storedHistory.length === 0) {
+          try {
+            const main = JSON.parse(localStorage.getItem(LEGACY_HISTORY_KEY) ?? "[]");
+            if (Array.isArray(main) && main.length > 0) storedHistory = main;
+          } catch {}
+        }
+        if (storedHistory.length === 0) {
+          try {
+            const backup = JSON.parse(localStorage.getItem(LEGACY_HISTORY_BACKUP_KEY) ?? "[]");
+            if (Array.isArray(backup) && backup.length > 0) storedHistory = backup;
+          } catch {}
+        }
+        if (storedHistory.length === 0 && Array.isArray(d.history) && d.history.length > 0) {
+          storedHistory = d.history; // migrate from old key
+        }
+        const normalized = normalizeStoredHistory(storedHistory);
+        if (!cancelled) setHistory(normalized);
+        if (normalized.length > 0) {
+          try {
+            await writeHistoryToDb(compactHistoryForStorage(normalized));
+          } catch {}
+        }
+
+        if (d.cameraState) setCameraState(d.cameraState);
+        if (d.novitaImageMode === "img2img" || d.novitaImageMode === "txt2img") {
+          setNovitaImageMode(d.novitaImageMode);
+        }
+        if (Number.isFinite(Number(d.img2imgStrength))) {
+          const s = Number(d.img2imgStrength);
+          setImg2imgStrength(Math.min(1, Math.max(0, s)));
+        }
+
+        const currentMonth = new Date().toISOString().slice(0, 7);
+        setMonthCount(parseInt(localStorage.getItem(`genCount_${currentMonth}`) || "0"));
+      } catch {
+        // no-op
+      } finally {
+        if (!cancelled) setHistoryHydrated(true);
       }
-
-      // F5リロード等で途絶えたゾンビローディング枠を削除
-      storedHistory = storedHistory.map(g => ({
-          ...g,
-          images: g.images.filter(img => !img.isGenerating)
-      })).filter(g => g.images.length > 0);
-
-      setHistory(storedHistory);
-      
-      if (d.cameraState) setCameraState(d.cameraState);
-      
-      const currentMonth = new Date().toISOString().slice(0, 7);
-      setMonthCount(parseInt(localStorage.getItem(`genCount_${currentMonth}`) || "0"));
-    } catch {}
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
     const t = setTimeout(() => {
       try {
-        localStorage.setItem(PERSIST_KEY, JSON.stringify({ selectedModelId, selectedAr, selectedRes, prompt, negativePrompt, negativeEnabled, history, cameraState }));
+        const payload = {
+          selectedModelId,
+          selectedAr,
+          selectedRes,
+          prompt,
+          negativePrompt,
+          negativeEnabled,
+          cameraState,
+          novitaImageMode,
+          img2imgStrength,
+        };
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify(payload));
       } catch {}
     }, 600);
     return () => clearTimeout(t);
-  }, [selectedModelId, selectedAr, selectedRes, prompt, negativePrompt, negativeEnabled, history, cameraState]);
+  }, [selectedModelId, selectedAr, selectedRes, prompt, negativePrompt, negativeEnabled, cameraState, novitaImageMode, img2imgStrength]);
+
+  useEffect(() => {
+    if (!historyHydrated) return;
+    const t = setTimeout(() => {
+      const normalized = normalizeStoredHistory(history).slice(0, 50);
+      writeHistorySafely(normalized).catch(() => {});
+    }, 200);
+    return () => clearTimeout(t);
+  }, [history, historyHydrated]);
+
+  useEffect(() => {
+    if (!historyHydrated) return;
+    const flush = () => {
+      try {
+        const payload = {
+          selectedModelId,
+          selectedAr,
+          selectedRes,
+          prompt,
+          negativePrompt,
+          negativeEnabled,
+          cameraState,
+          novitaImageMode,
+          img2imgStrength,
+        };
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify(payload));
+      } catch {}
+    };
+    window.addEventListener("beforeunload", flush);
+    return () => window.removeEventListener("beforeunload", flush);
+  }, [selectedModelId, selectedAr, selectedRes, prompt, negativePrompt, negativeEnabled, history, cameraState, novitaImageMode, img2imgStrength, historyHydrated]);
+
+  useEffect(() => {
+    if (references.length === 0 && novitaImageMode === "img2img") {
+      setNovitaImageMode("txt2img");
+    }
+  }, [references, novitaImageMode]);
+
+  useEffect(() => {
+    if (!historyHydrated) return;
+    const targets = [];
+    history.forEach((g) => {
+      (Array.isArray(g.images) ? g.images : []).forEach((img) => {
+        const taskId = parseNovitaTaskIdFromAny(img);
+        if (!taskId) return;
+        if (img.url) return; // URL already present
+        if (novitaRefreshSeenRef.current.has(taskId)) return;
+        novitaRefreshSeenRef.current.add(taskId);
+        targets.push({ taskId, imgId: img.id });
+      });
+    });
+    if (targets.length === 0) return;
+
+    targets.forEach(async ({ taskId, imgId }) => {
+      try {
+        const res = await fetch(`/api/novita/task-url?task_id=${encodeURIComponent(taskId)}`);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.url) return;
+        setHistory((prev) =>
+          prev.map((g) => ({
+            ...g,
+            images: (Array.isArray(g.images) ? g.images : []).map((img) =>
+              img.id === imgId ? { ...img, url: data.url, novitaTaskId: taskId } : img
+            ),
+          })),
+        );
+      } catch {
+        // ignore; next reload can retry
+      }
+    });
+  }, [historyHydrated, history]);
 
   /* close dropdowns on outside click */
   useEffect(() => {
@@ -134,6 +349,7 @@ export default function ImageStudio() {
       if (modelDrop && modelDDRef.current && !modelDDRef.current.contains(e.target)) setModelDrop(false);
       if (arDrop    && arDDRef.current    && !arDDRef.current.contains(e.target))    setArDrop(false);
       if (resDrop   && resDDRef.current   && !resDDRef.current.contains(e.target))   setResDrop(false);
+      if (loraDrop  && loraDDRef.current  && !loraDDRef.current.contains(e.target))  setLoraDrop(false);
     };
     window.addEventListener("click", h);
     return () => window.removeEventListener("click", h);
@@ -181,9 +397,12 @@ export default function ImageStudio() {
     setGenerating(true);
     setGenerateError(null);
     try {
-      const fullPrompt = buildNanoBananaPrompt(
-          prompt.trim(), cameraState.camera, cameraState.lens, cameraState.focal, cameraState.aperture
-      ) + `, ${selectedRes} high resolution`;
+      const fullPrompt = buildT2iPromptForProvider(
+        getModelById(selectedModelId)?.provider,
+        prompt.trim(),
+        cameraState,
+        selectedRes,
+      );
 
       const currentPromptText = prompt.trim();
       const currentNegText = negativeEnabled ? negativePrompt.trim() : "";
@@ -225,8 +444,15 @@ export default function ImageStudio() {
              prompt: fullPrompt,
              negative_prompt: currentNegText,
              aspect_ratio: selectedAr,
-             output_mime_type: "image/jpeg",
+             output_mime_type:
+               getModelById(selectedModelId)?.provider === "novita-txt2img"
+                 ? "image/jpeg"
+                 : "image/png",
              references: currentRefs,
+             novita_image_mode: novitaImageMode,
+             img2img_strength: img2imgStrength,
+             quantity: 1, // 1個ずつのリクエストとして送信
+             loras: selectedLoraId ? [{ model_name: selectedLoraId, strength: loraStrength }] : [],
            });
            return { jobId: job.id, success: true, data: res };
          } catch (e) {
@@ -258,11 +484,18 @@ export default function ImageStudio() {
                       let newImages = [...g.images];
                       
                       if (res.success && res.data?.url) {
+                          const novitaTaskId =
+                            typeof res.data?.task_id === "string"
+                              ? res.data.task_id
+                              : (typeof res.data?.id === "string" && res.data.id.startsWith("novita-")
+                                  ? res.data.id.replace(/^novita-/, "")
+                                  : null);
                           newImages[iIdx] = { 
                               ...g.images[iIdx], 
                               isGenerating: false, 
                               id: res.data.id ?? `gen-${res.jobId}`, 
-                              url: res.data.url 
+                              url: res.data.url,
+                              ...(novitaTaskId ? { novitaTaskId, task_id: novitaTaskId } : {})
                           };
                       } else {
                           // エラー枠として残し、内容を表示する
@@ -408,9 +641,50 @@ export default function ImageStudio() {
             onRemove={(id) => setReferences(prev => prev.filter(r => r.id !== id))} 
           />
 
+          {getModelById(selectedModelId)?.provider === "novita-txt2img" && references.length > 0 && (
+            <div className="px-4 mt-2">
+              <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
+                <div className="flex items-center justify-between">
+                  <div className="text-[11px] font-bold text-white/70">参照画像モード</div>
+                  <button
+                    onClick={() => setNovitaImageMode((m) => (m === "img2img" ? "txt2img" : "img2img"))}
+                    className={`relative w-10 h-5 rounded-full transition-colors ${novitaImageMode === "img2img" ? "bg-[#d9ff00]/80" : "bg-white/20"}`}
+                    title="img2imgトグル"
+                  >
+                    <span
+                      className="absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-black transition-transform"
+                      style={{ transform: novitaImageMode === "img2img" ? "translateX(20px)" : "translateX(0px)" }}
+                    />
+                  </button>
+                </div>
+                <div className="mt-2 text-[10px] text-white/45">
+                  {novitaImageMode === "img2img" ? "img2img: 先頭参照画像を元に生成" : "txt2img: 参照画像を使わずテキストのみ"}
+                </div>
+                {novitaImageMode === "img2img" && (
+                  <div className="mt-3">
+                    <div className="flex items-center justify-between text-[10px] text-white/55 mb-1">
+                      <span>strength</span>
+                      <span className="font-mono text-[#d9ff00]/90">{img2imgStrength.toFixed(2)}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min="0.1"
+                      max="0.9"
+                      step="0.05"
+                      value={img2imgStrength}
+                      onChange={(e) => setImg2imgStrength(parseFloat(e.target.value))}
+                      className="w-full accent-[#d9ff00] h-1 bg-white/10 rounded-full appearance-none cursor-pointer"
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Prompt */}
           <div className="px-4 py-4 mt-2">
             <div className="text-[10px] font-bold text-white/35 mb-2">プロンプト</div>
+            
             <div className="bg-white/[0.02] border border-white/[0.05] rounded-xl overflow-hidden focus-within:border-white/15 focus-within:bg-white/[0.03] transition-all">
                 <textarea
                 ref={taRef}
@@ -613,7 +887,13 @@ export default function ImageStudio() {
                         </div>
                       ) : (
                         <div key={img.id} className="relative w-full aspect-[4/3] rounded-xl overflow-hidden bg-black/40 border border-white/[0.04] group/item">
-                           <img src={img.url} className="w-full h-full object-cover cursor-pointer transition-transform duration-500 group-hover/item:scale-105" onClick={() => setFullscreenUrl(img.url)} alt="" />
+                           {img.url ? (
+                           <img src={img.url} {...imgDisplayProps(img.url)} className="w-full h-full object-cover cursor-pointer transition-transform duration-500 group-hover/item:scale-105" onClick={() => setFullscreenUrl(img.url)} alt="" />
+                           ) : (
+                           <div className="absolute inset-0 flex items-center justify-center p-4 text-center text-[10px] text-white/40">
+                             画像 URL がありません
+                           </div>
+                           )}
                            
                            <div className="absolute top-2 right-2 opacity-0 group-hover/item:opacity-100 transition-opacity flex gap-2">
                                <button onClick={(e) => { e.stopPropagation(); dlImage(img.url, `gen-${img.id}.jpg`); }} className="p-1.5 rounded-lg bg-black/60 border border-white/10 backdrop-blur-md hover:bg-white/20 text-white">
@@ -649,7 +929,7 @@ export default function ImageStudio() {
             <span className="text-[12px] font-bold tracking-wider">CLOSE</span>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
           </button>
-          <img src={fullscreenUrl} alt="Preview"
+          <img src={fullscreenUrl} {...imgDisplayProps(fullscreenUrl)} alt="Preview"
             className="max-w-[95vw] max-h-[95vh] rounded-2xl shadow-2xl object-contain"
             onClick={e => e.stopPropagation()} />
         </div>

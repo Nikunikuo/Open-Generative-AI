@@ -120,3 +120,17 @@ export function buildNanoBananaPrompt(basePrompt, camera, lens, focalLength, ape
     // Filter out empty strings and join
     return parts.filter(p => p && p.trim() !== "").join(", ");
 }
+
+/**
+ * ImageStudio 用: Gemini はカメラ補強付き、Novita Pony は Danbooru タグをそのまま渡す（カメラ語が混ざると壊れる）。
+ */
+export function buildT2iPromptForProvider(provider, basePrompt, cameraState, selectedRes) {
+  const trimmed = typeof basePrompt === "string" ? basePrompt.trim() : "";
+  if (provider === "novita-txt2img") {
+    return trimmed;
+  }
+  return (
+    buildNanoBananaPrompt(trimmed, cameraState.camera, cameraState.lens, cameraState.focal, cameraState.aperture) +
+    `, ${selectedRes} high resolution`
+  );
+}
